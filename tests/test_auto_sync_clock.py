@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
+import pytest
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -127,4 +128,15 @@ async def test_turning_auto_sync_on_runs_immediate_check(
         "switch", "turn_off", {"entity_id": entity_id}, blocking=True
     )
     await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == STATE_OFF
+
+
+async def test_failed_first_clock_check_keeps_switch_off(hass, config_entry, mock_client):
+    from homeassistant.exceptions import HomeAssistantError
+
+    await _setup(hass, config_entry, mock_client)
+    entity_id = _auto_sync_entity_id(hass)
+    with patch.object(config_entry.runtime_data, "async_sync_clock_if_drifted",
+                      side_effect=HomeAssistantError("controller busy")), pytest.raises(HomeAssistantError):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": entity_id}, blocking=True)
     assert hass.states.get(entity_id).state == STATE_OFF

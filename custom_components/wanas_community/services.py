@@ -42,10 +42,11 @@ def _until(value: Any) -> int:
     if not isinstance(value, str) or ":" not in value:
         raise vol.Invalid(f"until {value!r} must be HH:MM")
     hours, _, minutes = value.partition(":")
-    try:
-        total = int(hours) * 60 + int(minutes)
-    except ValueError as err:
-        raise vol.Invalid(f"until {value!r} must be HH:MM") from err
+    if not (hours.isdecimal() and minutes.isdecimal() and len(minutes) == 2):
+        raise vol.Invalid(f"until {value!r} must be HH:MM")
+    if int(hours) > 23 or int(minutes) > 59:
+        raise vol.Invalid(f"until {value!r} is outside a clock day")
+    total = int(hours) * 60 + int(minutes)
     if error := boundary_error(total):
         raise vol.Invalid(f"until {error}")
     return total

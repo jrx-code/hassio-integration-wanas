@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON, EntityCategory
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import SWITCH_DESCRIPTIONS, WanasSwitchDescription
-from .coordinator import WanasCoordinator
+from .coordinator import UnsupportedRegister, WanasCoordinator
 from .entity import device_info, device_key
 
 # Writes share one RS485 bus, so let Home Assistant serialise service calls.
 PARALLEL_UPDATES = 1
 
+_LOGGER = logging.getLogger(__name__)
 _AUTO_SYNC_INTERVAL = timedelta(minutes=5)
 _AUTO_SYNC_DRIFT_SECONDS = 60
 
@@ -146,10 +149,10 @@ class WanasAutoSyncClockSwitch(SwitchEntity, RestoreEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable periodic clock checks."""
+        await self.coordinator.async_sync_clock_if_drifted(_AUTO_SYNC_DRIFT_SECONDS)
         self._attr_is_on = True
         self._start_interval()
         self.async_write_ha_state()
-        await self.coordinator.async_sync_clock_if_drifted(_AUTO_SYNC_DRIFT_SECONDS)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable periodic clock checks."""
@@ -157,9 +160,14 @@ class WanasAutoSyncClockSwitch(SwitchEntity, RestoreEntity):
         self._stop_interval()
         self.async_write_ha_state()
 
-    @callback
-    def _async_check_clock(self, _now=None) -> None:
-        """Schedule a drift check on the HA loop (interval callback is sync)."""
-        self.hass.async_create_task(
-            self.coordinator.async_sync_clock_if_drifted(_AUTO_SYNC_DRIFT_SECONDS)
-        )
+    async def _async_check_clock(self, _now=None) -> None:
+        """Retry transient failures on the next interval; stop for unsupported hardware."""
+        if not self._attr_is_on:
+            return
+        try:
+            await self.coordinator.async_sync_clock_if_drifted(_AUTO_SYNC_DRIFT_SECONDS)
+        except UnsupportedRegister:
+            await self.async_turn_off()
+            _LOGGER.warning("Automatic clock sync disabled: controller rejected the clock registers")
+        except HomeAssistantError as err:
+            _LOGGER.debug("Clock check deferred: %s", err)

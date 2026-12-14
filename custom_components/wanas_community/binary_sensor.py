@@ -91,6 +91,8 @@ class WanasConnectionStatusBinarySensor(
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
+    _unrecorded_attributes = frozenset({"last_poll_success", "bus_log", "failed_polls_in_a_row"})
+
     def __init__(self, coordinator: WanasCoordinator, entry: ConfigEntry) -> None:
         """Initialize the connection-status sensor."""
         super().__init__(coordinator)

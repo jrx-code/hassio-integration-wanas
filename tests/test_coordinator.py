@@ -303,3 +303,16 @@ async def test_temporary_schedule_refusal_is_retried(hass, config_entry, mock_cl
     assert not coordinator.week_unsupported
     mock_client.read_holding_registers.side_effect = original
     assert await coordinator.async_refresh_week()
+
+
+async def test_short_service_read_is_reported_in_bus_history(hass, config_entry, mock_client):
+    from .conftest import _read_result
+
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = config_entry.runtime_data
+    mock_client.read_holding_registers = AsyncMock(return_value=_read_result(1, 50))
+    with pytest.raises(HomeAssistantError, match="incomplete read"):
+        await coordinator.async_sync_clock_if_drifted()
+    assert coordinator.bus_log[-1]["error"] == "short response"

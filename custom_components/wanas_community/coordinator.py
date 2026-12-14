@@ -6,6 +6,7 @@ import asyncio
 import ctypes
 import logging
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -49,7 +50,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class UnsupportedRegister(HomeAssistantError):
-    """The controller explicitly rejected the register address (Modbus exception 2)."""
+    """The address or required write function is unsupported by the controller."""
 
 
 def _build_read_blocks(
@@ -371,7 +372,7 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             # range. That is a bad request, not a broken connection, so the client
             # stays open and the user gets told what happened.
             self._append_bus_log("write", address, ok=False, error=str(result))
-            error = UnsupportedRegister if getattr(result, "exception_code", None) == 2 else HomeAssistantError
+            error = UnsupportedRegister if getattr(result, "exception_code", None) in (1, 2) else HomeAssistantError
             raise error(
                 f"Wanas: device rejected the write of {value} to register {address}: {result}"
             )
@@ -401,6 +402,9 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             raise error(
                 f"Wanas: device rejected the read of registers {address}-{address + count - 1}: {result}"
             )
+        if len(result.registers) != count:
+            self._append_bus_log("read", address, count=count, ok=False, error="short response")
+            raise HomeAssistantError(f"Wanas: incomplete read of {count} registers from {address}")
         self._append_bus_log("read", address, count=count, ok=True)
         return list(result.registers)
 
@@ -425,6 +429,24 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             self.async_set_updated_data({**self.data, **values})
         await self.async_request_refresh()
 
+    @asynccontextmanager
+    async def _schedule_bus(self):
+        """Hold the selector for the exchange; preserve the first failure if restore fails."""
+        async with self._bus:
+            (selected,) = await self._read_locked(SCHEDULE_DAY_ADDRESS, 1)
+            if selected not in range(7):
+                raise HomeAssistantError(f"Wanas: invalid schedule day {selected}")
+            try:
+                yield
+            except (Exception, asyncio.CancelledError):
+                try:
+                    await self._write_locked(SCHEDULE_DAY_ADDRESS, selected)
+                except HomeAssistantError as restore_error:
+                    _LOGGER.warning("Wanas: could not restore the schedule day: %s", restore_error)
+                raise
+            else:
+                await self._write_locked(SCHEDULE_DAY_ADDRESS, selected)
+
     async def async_read_week(self) -> dict[int, list[int]]:
         """Read the weekly program for every day, then put the day selector back.
 
@@ -433,16 +455,12 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
         write landing in between would see, or change, the wrong day.
         """
         week: dict[int, list[int]] = {}
-        async with self._bus:
-            (selected,) = await self._read_locked(SCHEDULE_DAY_ADDRESS, 1)
-            try:
-                for day in range(7):
-                    await self._write_locked(SCHEDULE_DAY_ADDRESS, day)
-                    week[day] = await self._read_locked(
-                        SCHEDULE_FIRST_ADDRESS, SCHEDULE_REGISTER_COUNT
-                    )
-            finally:
-                await self._write_locked(SCHEDULE_DAY_ADDRESS, selected)
+        async with self._schedule_bus():
+            for day in range(7):
+                await self._write_locked(SCHEDULE_DAY_ADDRESS, day)
+                week[day] = await self._read_locked(
+                    SCHEDULE_FIRST_ADDRESS, SCHEDULE_REGISTER_COUNT
+                )
         return week
 
     async def async_write_schedule(self, days: list[int], values: dict[int, int]) -> None:
@@ -452,15 +470,11 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
                 "Wanas: weekly schedule is not supported by this controller"
             )
         try:
-            async with self._bus:
-                (selected,) = await self._read_locked(SCHEDULE_DAY_ADDRESS, 1)
-                try:
-                    for day in days:
-                        await self._write_locked(SCHEDULE_DAY_ADDRESS, day)
-                        for address, value in values.items():
-                            await self._write_locked(address, value)
-                finally:
-                    await self._write_locked(SCHEDULE_DAY_ADDRESS, selected)
+            async with self._schedule_bus():
+                for day in days:
+                    await self._write_locked(SCHEDULE_DAY_ADDRESS, day)
+                    for address, value in values.items():
+                        await self._write_locked(address, value)
         except UnsupportedRegister:
             self.week_unsupported = True
             self.week = None
@@ -468,6 +482,10 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
                 "Wanas: weekly schedule not supported by this controller; "
                 "skipping further week reads"
             )
+            self.async_update_listeners()
+            raise
+        except (HomeAssistantError, asyncio.CancelledError):
+            self.week = None  # The device may have accepted only part of this edit.
             self.async_update_listeners()
             raise
         if self.week is not None:
@@ -490,7 +508,7 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             controller = decode_clock(date_value, time_value, now.tzinfo)
             if controller is None:
                 return False
-            drift = abs((now - controller).total_seconds())
+            drift = abs((now.replace(second=0, microsecond=0) - controller).total_seconds())
             if drift <= threshold_seconds:
                 return False
             new_date, new_time = encode_clock(now)

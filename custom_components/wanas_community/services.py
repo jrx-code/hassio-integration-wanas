@@ -42,10 +42,11 @@ def _until(value: Any) -> int:
     if not isinstance(value, str) or ":" not in value:
         raise vol.Invalid(f"until {value!r} must be HH:MM")
     hours, _, minutes = value.partition(":")
-    try:
-        total = int(hours) * 60 + int(minutes)
-    except ValueError as err:
-        raise vol.Invalid(f"until {value!r} must be HH:MM") from err
+    if not (1 <= len(hours) <= 2 and hours.isdecimal() and len(minutes) == 2 and minutes.isdecimal()):
+        raise vol.Invalid(f"until {value!r} must be HH:MM")
+    if int(hours) > 23 or int(minutes) > 59:
+        raise vol.Invalid(f"until {value!r} is outside a clock day")
+    total = int(hours) * 60 + int(minutes)
     if error := boundary_error(total):
         raise vol.Invalid(f"until {error}")
     return total
@@ -131,6 +132,10 @@ async def _get_schedule(call: ServiceCall) -> ServiceResponse:
 
 async def _set_schedule(call: ServiceCall) -> None:
     coordinator = _coordinator(call.hass, call)
+    if coordinator.week_unsupported:
+        raise HomeAssistantError(
+            "Wanas: weekly schedule is not supported by this controller"
+        )
     periods: list[dict[str, int]] = call.data[ATTR_PERIODS]
     values: dict[int, int] = {}
     for index, period in enumerate(periods):

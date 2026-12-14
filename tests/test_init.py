@@ -17,10 +17,10 @@ from custom_components.wanas_community.const import (
 
 from .conftest import ALL_MODULES, CONNECTION
 
-# 47 register entities, 4 period-until times, the controller clock, schedule summary
+# 47 register entities, 4 period-until times, the controller clock, schedule summary, connection status
 # and current period sensors, three heat recovery sensors, the schedule day select and
-# the clock button.
-FULL_SET = 59
+# the clock button and the optional automatic clock sync switch.
+FULL_SET = 61
 COOLER_ENTITIES = 3
 HUMIDIFIER_ENTITIES = 2
 MAXICONTROL_ENTITIES = 6

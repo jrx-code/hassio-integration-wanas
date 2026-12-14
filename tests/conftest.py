@@ -39,7 +39,7 @@ def _read_result(count: int, start: int = 0):
     result = MagicMock()
     result.isError.return_value = False
     # Distinct values per address so a misread block shows up as a wrong number.
-    result.registers = [start + i for i in range(count)]
+    result.registers = [3 if address == 8 else address for address in range(start, start + count)]
     return result
 
 

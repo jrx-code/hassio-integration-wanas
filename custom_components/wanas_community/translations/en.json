@@ -291,6 +291,9 @@
       },
       "input_fire_alarm": {
         "name": "Fire alarm input"
+      },
+      "connection_status": {
+        "name": "Connection status"
       }
     },
     "switch": {
@@ -317,6 +320,9 @@
       },
       "party_switch": {
         "name": "Party (12 h)"
+      },
+      "auto_sync_clock": {
+        "name": "Automatic time and date sync"
       }
     },
     "number": {

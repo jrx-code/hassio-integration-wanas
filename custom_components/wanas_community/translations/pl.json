@@ -291,6 +291,9 @@
       },
       "input_fire_alarm": {
         "name": "Wejście przeciwpożarowe"
+      },
+      "connection_status": {
+        "name": "Stan połączenia"
       }
     },
     "switch": {
@@ -317,6 +320,9 @@
       },
       "party_switch": {
         "name": "Impreza (12 h)"
+      },
+      "auto_sync_clock": {
+        "name": "Automatyczna synchronizacja czasu i daty"
       }
     },
     "number": {

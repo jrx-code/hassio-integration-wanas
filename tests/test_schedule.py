@@ -381,3 +381,14 @@ async def test_current_period_follows_the_clock(
     assert state.attributes["day"] == "friday"
     assert (state.attributes["from"], state.attributes["until"]) == ("06:00", "07:00")
     assert (state.attributes["speed"], state.attributes["temperature"]) == (2, 20)
+
+
+def test_service_time_rejects_malformed_clock_fields():
+    from voluptuous import Invalid
+
+    from custom_components.wanas_community.services import _until
+
+    assert _until("8:15") == _until("08:15") == 495
+    for value in ("0008:00", "07:60", "08:-15", "24:15"):
+        with pytest.raises(Invalid):
+            _until(value)

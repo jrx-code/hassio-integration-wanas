@@ -42,7 +42,7 @@ def _until(value: Any) -> int:
     if not isinstance(value, str) or ":" not in value:
         raise vol.Invalid(f"until {value!r} must be HH:MM")
     hours, _, minutes = value.partition(":")
-    if not (hours.isdecimal() and minutes.isdecimal() and len(minutes) == 2):
+    if not (1 <= len(hours) <= 2 and hours.isdecimal() and len(minutes) == 2 and minutes.isdecimal()):
         raise vol.Invalid(f"until {value!r} must be HH:MM")
     if int(hours) > 23 or int(minutes) > 59:
         raise vol.Invalid(f"until {value!r} is outside a clock day")

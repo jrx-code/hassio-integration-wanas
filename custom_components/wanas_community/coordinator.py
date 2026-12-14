@@ -48,9 +48,8 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
-class WanasModbusRejected(HomeAssistantError):
-    """The controller returned a Modbus exception for this request."""
-
+class UnsupportedRegister(HomeAssistantError):
+    """The controller explicitly rejected the register address (Modbus exception 2)."""
 
 
 def _build_read_blocks(
@@ -175,7 +174,6 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             entry["error"] = error
         self.bus_log.append(entry)
 
-
     def _create_client(self) -> AsyncModbusTcpClient | AsyncModbusUdpClient:
         """Create a Modbus client based on protocol selection."""
         if self.protocol == PROTOCOL_UDP:
@@ -225,18 +223,42 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
                 )
         except Exception as err:
             self._append_bus_log(
-                "read", address, count=count, ok=False, error=str(err)
+                "read", address, count=count, ok=False, error=type(err).__name__
             )
             raise
         if result.isError():
             self._append_bus_log(
                 "read", address, count=count, ok=False, error=str(result)
             )
-            raise UpdateFailed(
+            error = UnsupportedRegister if getattr(result, "exception_code", None) == 2 else UpdateFailed
+            raise error(
                 f"Error reading registers at address {address}: {result}"
             )
+        if len(result.registers) != count:
+            self._append_bus_log("read", address, count=count, ok=False, error="short response")
+            raise UpdateFailed(f"Incomplete response reading {count} registers from {address}")
         self._append_bus_log("read", address, count=count, ok=True)
         return result.registers
+
+    async def _poll_block(
+        self,
+        client: AsyncModbusTcpClient | AsyncModbusUdpClient,
+        start: int,
+        count: int,
+        data: dict[int, int],
+        supported: list[tuple[int, int]],
+    ) -> None:
+        """Split an illegal-address range and retain only ranges the unit accepts."""
+        try:
+            values = await self._read_registers(client, start, count)
+        except UnsupportedRegister:
+            if count > 1:
+                half = count // 2
+                await self._poll_block(client, start, half, data, supported)
+                await self._poll_block(client, start + half, count - half, data, supported)
+            return
+        supported.append((start, count))
+        data.update(enumerate(values, start))
 
     async def _async_update_data(self) -> dict[int, int]:
         """Fetch data from Modbus device, starting over with a new socket after repeated failures."""
@@ -269,10 +291,12 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
 
             data: dict[int, int] = {}
             try:
+                supported: list[tuple[int, int]] = []
                 for start, count in self._read_blocks:
-                    regs = await self._read_registers(client, start, count)
-                    for i, val in enumerate(regs):
-                        data[start + i] = val
+                    await self._poll_block(client, start, count, data, supported)
+                if not supported:
+                    raise UpdateFailed("The controller rejected all configured registers")
+                self._read_blocks = supported
             except UpdateFailed:
                 raise
             except Exception as err:
@@ -310,7 +334,7 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             return False
         try:
             week = await self.async_read_week()
-        except WanasModbusRejected as err:
+        except UnsupportedRegister as err:
             self.week_unsupported = True
             self.week = None
             _LOGGER.warning(
@@ -336,7 +360,7 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
                     address=address, value=value, device_id=self.slave_id
                 )
         except Exception as err:
-            self._append_bus_log("write", address, ok=False, error=str(err))
+            self._append_bus_log("write", address, ok=False, error=type(err).__name__)
             self._drop_client()
             raise HomeAssistantError(
                 f"Wanas: writing register {address} failed: {err}"
@@ -347,7 +371,8 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             # range. That is a bad request, not a broken connection, so the client
             # stays open and the user gets told what happened.
             self._append_bus_log("write", address, ok=False, error=str(result))
-            raise WanasModbusRejected(
+            error = UnsupportedRegister if getattr(result, "exception_code", None) == 2 else HomeAssistantError
+            raise error(
                 f"Wanas: device rejected the write of {value} to register {address}: {result}"
             )
         self._append_bus_log("write", address, ok=True)
@@ -362,7 +387,7 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
                 )
         except Exception as err:
             self._append_bus_log(
-                "read", address, count=count, ok=False, error=str(err)
+                "read", address, count=count, ok=False, error=type(err).__name__
             )
             self._drop_client()
             raise HomeAssistantError(
@@ -372,7 +397,8 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
             self._append_bus_log(
                 "read", address, count=count, ok=False, error=str(result)
             )
-            raise WanasModbusRejected(
+            error = UnsupportedRegister if getattr(result, "exception_code", None) == 2 else HomeAssistantError
+            raise error(
                 f"Wanas: device rejected the read of registers {address}-{address + count - 1}: {result}"
             )
         self._append_bus_log("read", address, count=count, ok=True)
@@ -435,7 +461,7 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
                             await self._write_locked(address, value)
                 finally:
                     await self._write_locked(SCHEDULE_DAY_ADDRESS, selected)
-        except WanasModbusRejected:
+        except UnsupportedRegister:
             self.week_unsupported = True
             self.week = None
             _LOGGER.warning(
@@ -452,16 +478,15 @@ class WanasCoordinator(DataUpdateCoordinator[dict[int, int]]):
                 self.week[day] = program
         await self.async_request_refresh()
 
-
     async def async_sync_clock_if_drifted(self, threshold_seconds: int = 60) -> bool:
         """Read registers 50/51; write HA local time when |drift| exceeds threshold.
 
         Holds the bus lock for the whole check-and-correct so a week read cannot
         interleave. Returns True when a correction was written.
         """
-        now = dt_util.now()
         async with self._bus:
             date_value, time_value = await self._read_locked(CLOCK_DATE_ADDRESS, 2)
+            now = dt_util.now()
             controller = decode_clock(date_value, time_value, now.tzinfo)
             if controller is None:
                 return False

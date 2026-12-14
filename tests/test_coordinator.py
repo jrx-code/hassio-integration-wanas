@@ -234,6 +234,7 @@ async def test_rejected_week_read_marks_schedule_unsupported(
 
     refused = MagicMock()
     refused.isError.return_value = True
+    refused.exception_code = 2
 
     async def read(address, count, device_id):  # noqa: ARG001
         from .conftest import _read_result
@@ -257,3 +258,48 @@ async def test_rejected_week_read_marks_schedule_unsupported(
     assert await coordinator.async_refresh_week() is False
     mock_client.read_holding_registers.assert_not_called()
     mock_client.write_register.assert_not_called()
+
+
+async def test_missing_schedule_registers_do_not_break_poll(hass, config_entry, mock_client):
+    """Cold start still loads other entities and later polls skip rejected ranges."""
+    from .conftest import _read_result
+
+    requests = []
+
+    async def read(address, count, device_id):  # noqa: ARG001
+        requests.append((address, count))
+        if address <= 8 < address + count:
+            refused = MagicMock()
+            refused.isError.return_value = True
+            refused.exception_code = 2
+            return refused
+        return _read_result(count, address)
+
+    mock_client.read_holding_registers = AsyncMock(side_effect=read)
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = config_entry.runtime_data
+    assert coordinator.week_unsupported and coordinator.last_update_success
+    assert 8 not in coordinator.data and 50 in coordinator.data
+    requests.clear()
+    await coordinator.async_refresh()
+    assert requests and all(not (a <= 8 < a + n) for a, n in requests)
+
+
+async def test_temporary_schedule_refusal_is_retried(hass, config_entry, mock_client):
+    """Modbus busy does not permanently disable an existing schedule."""
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = config_entry.runtime_data
+    original = mock_client.read_holding_registers.side_effect
+    busy = MagicMock()
+    busy.isError.return_value = True
+    busy.exception_code = 6
+    mock_client.read_holding_registers.side_effect = None
+    mock_client.read_holding_registers.return_value = busy
+    assert not await coordinator.async_refresh_week()
+    assert not coordinator.week_unsupported
+    mock_client.read_holding_registers.side_effect = original
+    assert await coordinator.async_refresh_week()
